@@ -146,7 +146,12 @@ found:
   memset(&p->context, 0, sizeof(p->context));
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
-
+  p->queue = 3;
+  p->queue_entry_time = ticks;
+  p->wait_ticks = 0;
+  p->burst_time = 2;
+  p->confidence = 50;
+  p->quantum_ticks = 0;
   return p;
 }
 
@@ -226,6 +231,7 @@ userinit(void)
 
   p->cwd = namei("/");
 
+  p->queue = 1;
   p->state = RUNNABLE;
 
   release(&p->lock);
@@ -431,7 +437,9 @@ scheduler(void)
 {
   struct proc *p;
   struct cpu *c = mycpu();
-
+  #ifdef SCHED_MLFQ
+    static int rr_last_idx = 0;
+  #endif
   c->proc = 0;
   for (;;) {
     // The most recent process to run may have had interrupts
@@ -441,7 +449,65 @@ scheduler(void)
     // and wfi.
     intr_on();
     intr_off();
+#ifdef SCHED_MLFQ
+    struct proc *chosen = 0;
+    for (int i = 0; i < NPROC; i++) {
+      int idx = (rr_last_idx + 1 + i) % NPROC;
+      p = &proc[idx];
+      acquire(&p->lock);
+      if (p->state == RUNNABLE && p->queue == 1) {
+        rr_last_idx = idx;
+        chosen = p;
+        break;
+      }
+      release(&p->lock);
+    }
 
+
+    if (chosen == 0) {
+      for (p = proc; p < &proc[NPROC]; p++) {
+        acquire(&p->lock);
+        if (p->state == RUNNABLE && p->queue == 2) {
+          chosen = p;
+          break;
+        }
+        release(&p->lock);
+      }
+    }
+
+    if (chosen == 0) {
+      struct proc *best = 0;
+      uint64 min_time = (uint64)-1;
+
+      for (p = proc; p < &proc[NPROC]; p++) {
+        acquire(&p->lock);
+        if (p->state == RUNNABLE && p->queue == 3) {
+          if (best == 0 || p->queue_entry_time < min_time) {
+            if (best != 0)
+              release(&best->lock);
+            best = p;
+	            min_time = p->queue_entry_time;
+	            continue;
+	          }
+	        }
+	        release(&p->lock);
+	      }
+	      chosen = best;
+	    }
+
+	    if (chosen != 0) {
+	      chosen->state = RUNNING;
+	      chosen->wait_ticks = 0;
+	      chosen->quantum_ticks = 0;
+	      c->proc = chosen;
+	      swtch(&c->context, &chosen->context);
+	      mycpu()->intena = 0;
+	      c->proc = 0;
+	      release(&chosen->lock);
+	    } else {
+	      asm volatile("wfi");
+    	}
+    #else
     int found = 0;
     for (p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
@@ -467,6 +533,7 @@ scheduler(void)
       // nothing to run; stop running on this core until an interrupt.
       asm volatile("wfi");
     }
+#endif
   }
 }
 
@@ -504,6 +571,10 @@ yield(void)
   struct proc *p = myproc();
   acquire(&p->lock);
   p->state = RUNNABLE;
+  #ifdef SCHED_MLFQ
+    p->wait_ticks = 0;
+    p->queue_entry_time = ticks;
+  #endif
   sched();
   release(&p->lock);
 }
@@ -589,6 +660,10 @@ wakeup(void *chan)
       // go to sleep, also set it back to RUNNING.
       if (p->state == SLEEPING) {
         p->state = RUNNABLE;
+        #ifdef SCHED_MLFQ
+            p->wait_ticks = 0;
+            p->queue_entry_time = ticks;
+        #endif
       }
     }
     release(&p->lock);
@@ -741,3 +816,29 @@ getprocs(uint64 addr, int max)
 
   return count;
 }
+
+#ifdef SCHED_MLFQ
+void
+update_aging(void)
+{
+  struct proc *p;
+  for (p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+    if (p->state == RUNNABLE) {
+      p->wait_ticks++;
+      if (p->wait_ticks >= AGING_TICKS) {
+        if (p->queue == 3) {
+          p->queue = 2;
+          p->wait_ticks = 0;
+          p->queue_entry_time = ticks;
+        } else if (p->queue == 2) {
+          p->queue = 1;
+          p->wait_ticks = 0;
+          p->queue_entry_time = ticks;
+        }
+      }
+    }
+    release(&p->lock);
+  }
+}
+#endif
