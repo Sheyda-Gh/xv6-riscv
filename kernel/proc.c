@@ -432,6 +432,18 @@ kwait(uint64 addr)
 //  - swtch to start running that process.
 //  - eventually that process transfers control
 //    via swtch back to the scheduler.
+
+#ifdef SCHED_MLFQ
+static uint32 lcg_state = 2463534242U;
+
+static int __attribute__((unused))
+lcg_rand100(void)
+{
+  lcg_state = 1664525U * lcg_state + 1013904223U;
+  return (int)((lcg_state >> 16) % 100);
+}
+#endif
+
 void
 scheduler(void)
 {
@@ -465,15 +477,50 @@ scheduler(void)
 
 
     if (chosen == 0) {
+      struct proc *cand[NPROC];
+      int cand_count = 0;
+
       for (p = proc; p < &proc[NPROC]; p++) {
         acquire(&p->lock);
         if (p->state == RUNNABLE && p->queue == 2) {
-          chosen = p;
-          break;
+          cand[cand_count++] = p;
+        } else {
+          release(&p->lock);
         }
-        release(&p->lock);
       }
-    }
+
+      if (cand_count > 0) {
+        for (int i = 0; i < cand_count - 1; i++) {
+          for (int j = i + 1; j < cand_count; j++) {
+            if (cand[j]->burst_time < cand[i]->burst_time) {
+              struct proc *tmp = cand[i];
+              cand[i] = cand[j];
+              cand[j] = tmp;
+            }
+          }
+        }
+
+        int picked_idx = cand_count - 1;
+        for (int i = 0; i < cand_count; i++) {
+          if (i == cand_count - 1) {
+            picked_idx = i;
+            break;
+          }
+          int r = lcg_rand100();
+          if (r <= cand[i]->confidence) {
+            picked_idx = i;
+            break;
+          }
+        }
+
+        chosen = cand[picked_idx];
+        for (int i = 0; i < cand_count; i++) {
+          if (i != picked_idx) {
+            release(&cand[i]->lock);
+          }
+        }
+      }
+    }		
 
     if (chosen == 0) {
       struct proc *best = 0;
