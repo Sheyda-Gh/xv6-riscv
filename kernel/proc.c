@@ -848,6 +848,10 @@ getprocs(uint64 addr, int max)
       kbuf[count].ppid = p->parent ? p->parent->pid : 0;
       kbuf[count].state = p->state;
       kbuf[count].sz = p->sz;
+      kbuf[count].queue = p->queue;
+kbuf[count].wait_ticks = p->wait_ticks;
+kbuf[count].burst_time = p->burst_time;
+kbuf[count].confidence = p->confidence;
       safestrcpy(kbuf[count].name, p->name, sizeof(kbuf[count].name));
       count++;
     }
