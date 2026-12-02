@@ -433,6 +433,26 @@ kwait(uint64 addr)
 //  - eventually that process transfers control
 //    via swtch back to the scheduler.
 
+int
+ksetsched(int pid, int burst, int conf)
+{
+  struct proc *p;
+
+  if (burst <= 0 || conf < 0 || conf > 100)
+    return -1;
+
+  for (p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+    if (p->state != UNUSED && p->pid == pid) {
+      p->burst_time = burst;
+      p->confidence = conf;
+      release(&p->lock);
+      return 0;
+    }
+    release(&p->lock);
+  }
+  return -1;
+}
 #ifdef SCHED_MLFQ
 static uint32 lcg_state = 2463534242U;
 
